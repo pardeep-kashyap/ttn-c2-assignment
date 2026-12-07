@@ -1,0 +1,34 @@
+flowchart TB
+  subgraph clients [Clients]
+    API[HTTP API :8000]
+    MCP[MCP HTTP :8001]
+  end
+
+  subgraph ska [Secure Knowledge Assistant]
+    Auth[API key auth SHA-256]
+    Agent[LangGraph agent]
+    Svc[KnowledgeService]
+    ACL[Team filter access.py]
+    Search[Hybrid search BM25 + vectors]
+    Rerank[Cross-encoder rerank]
+    Audit[JSONL audit log]
+  end
+
+  subgraph data [Data]
+    Docs[sample-docs/]
+    Index[data/embeddings.npy + BM25]
+    Keys[config/api_keys.yaml]
+  end
+
+  API --> Auth
+  MCP --> Auth
+  Auth --> Agent
+  Auth --> Svc
+  Agent --> Svc
+  Svc --> ACL
+  ACL --> Search
+  Search --> Rerank
+  Svc --> Audit
+  Agent --> Audit
+  Docs --> Index
+  Keys --> Auth

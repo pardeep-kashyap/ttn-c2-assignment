@@ -1,0 +1,23 @@
+# Demo keys (use only in local/dev). Store SHA-256 hashes only — never raw keys in git logs.
+# hr:       ska-hr-dev
+# finance:  ska-finance-dev
+# general:  ska-general-dev
+# revoked:  ska-revoked-dev (must return 401)
+
+keys:
+  - key_id: hr-demo
+    sha256: 764f429543b58b36ed7e53146cc8f0ca99a01961b86bf4d0d396c5e705ddd9fa
+    team: hr
+    revoked: false
+  - key_id: finance-demo
+    sha256: fcf93d4bf8fb79a7403ecdfc26c33811d6c07d1cfff380e264a29c0ecaf3db3d
+    team: finance
+    revoked: false
+  - key_id: general-demo
+    sha256: 785c29c8564e31df846b75afe430fc6b8988be139bab6ad5c341ca48354ffded
+    team: general
+    revoked: false
+  - key_id: revoked-demo
+    sha256: 52b91549002ca76a31201b4075eef695de97f7856fed043a62bc3e1bdf44b7e4
+    team: general
+    revoked: true

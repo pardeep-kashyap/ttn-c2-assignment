@@ -1,0 +1,38 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - SKA_DATA_DIR=/app/data
+      - SKA_LOG_DIR=/app/logs
+      - SKA_DOCS_DIR=/app/sample-docs
+    volumes:
+      - ska-data:/app/data
+      - ska-logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  mcp:
+    build: .
+    command: ["./scripts/entrypoint.sh", "mcp"]
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env
+    environment:
+      - SKA_DATA_DIR=/app/data
+      - SKA_LOG_DIR=/app/logs
+      - SKA_DOCS_DIR=/app/sample-docs
+    volumes:
+      - ska-data:/app/data
+      - ska-logs:/app/logs
+
+volumes:
+  ska-data:
+  ska-logs:

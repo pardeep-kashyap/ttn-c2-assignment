@@ -1,0 +1,1 @@
+"""MCP server exposing knowledge tools over streamable HTTP."""
