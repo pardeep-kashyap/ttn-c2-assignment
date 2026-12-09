@@ -1,3 +1,4 @@
+"""Part G: compare chunk sizes on the Employee Handbook questions (Q15-35)."""
 from __future__ import annotations
 
 import sys
@@ -6,64 +7,72 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from ska.ingest.build_index import build_index
-from ska.ingest.chunker import ChunkingMode
-from ska.retrieval.search import KnowledgeIndex
-from ska.settings import Settings
+from ska.ingest.build_index import build_index  # noqa: E402
+from ska.ingest.chunker import ChunkingMode  # noqa: E402
+from ska.retrieval.search import KnowledgeIndex  # noqa: E402
+from ska.settings import Settings  # noqa: E402
+
+MODES: list[tuple[str, ChunkingMode]] = [
+    ("`##` chapters (~450 words)", "h2_chapters"),
+    ("`###` subsections (~100 words), no header", "h3_plain"),
+    ("`###` subsections + contextual header (production)", "h3_context"),
+]
 
 
-def _retrieval_rank(hits, expected: list[dict] | None) -> tuple[bool, bool, float]:
-    if not expected:
-        return False, False, 0.0
-    exp_set = {(e["doc_id"], e["section_id"]) for e in expected}
-    for i, hit in enumerate(hits):
-        meta = hit.metadata
-        key = (meta["doc_id"], meta["section_id"])
-        if key in exp_set:
-            return i == 0, i < 5, 1.0 / (i + 1)
-    return False, False, 0.0
+def _chapter_of(doc_id: str, section_id: str) -> tuple[str, str]:
+    """Handbook section ids look like '5-3' (subsection) or '5-remote-and-hybrid-working' (chapter)."""
+    if doc_id == "all-employee-handbook":
+        return doc_id, section_id.split("-", 1)[0]
+    return doc_id, section_id
+
+
+def _qnum(qid: str) -> int:
+    return int(qid[1:])
 
 
 def run_chunking_table(data: dict) -> str:
-    def qnum(qid: str) -> int:
-        return int(qid[1:])
-
-    subset = [q for q in data["questions"] if 15 <= qnum(q["id"]) <= 35 and not q.get("should_refuse")]
-    modes: list[tuple[str, ChunkingMode]] = [
-        ("`##` chapters", "h2_chapters"),
-        ("`###` subsections (no header)", "h3_plain"),
-        ("`###` + contextual header (prod)", "h3_context"),
-    ]
+    subset = [q for q in data["questions"] if 15 <= _qnum(q["id"]) <= 35 and not q.get("should_refuse")]
+    n = len(subset)
     rows: list[str] = []
-    for label, mode in modes:
-        data_dir = ROOT / "data" / f"chunking-{mode}"
-        settings = Settings(ska_data_dir=data_dir, chunking_mode=mode)
-        build_index(settings=settings, force=True)
+    traps: dict[str, list[str]] = {}
+
+    for label, mode in MODES:
+        settings = Settings(ska_data_dir=ROOT / "data" / f"chunking-{mode}", chunking_mode=mode)
+        build_index(settings=settings, force=False)
         index = KnowledgeIndex(settings)
-        hit5 = 0
-        cite_correct = 0
+        chapter5 = exact5 = exact1 = 0
         for q in subset:
+            expected = q.get("expected_citations") or []
+            exp_exact = {(e["doc_id"], e["section_id"]) for e in expected}
+            exp_chapter = {_chapter_of(e["doc_id"], e["section_id"]) for e in expected}
             hits = index.hybrid_search(q["key"], q["question"], top_k=5)
-            _h1, h5, _rr = _retrieval_rank(hits, q.get("expected_citations"))
-            hit5 += int(h5)
-            if hits:
-                top = hits[0].metadata
-                expected = q.get("expected_citations") or []
-                if any(e["doc_id"] == top["doc_id"] and e["section_id"] == top["section_id"] for e in expected):
-                    cite_correct += 1
-        n = max(len(subset), 1)
+            got = [(h.metadata["doc_id"], h.metadata["section_id"]) for h in hits]
+            c5 = any(_chapter_of(*g) in exp_chapter for g in got)
+            e5 = any(g in exp_exact for g in got)
+            e1 = bool(got) and got[0] in exp_exact
+            chapter5 += int(c5)
+            exact5 += int(e5)
+            exact1 += int(e1)
+            if q["id"] in ("Q31", "Q35"):
+                top = f"{got[0][0]}§{got[0][1]}" if got else "none"
+                traps.setdefault(q["id"], []).append(f"{label}: top-1 `{top}` ({'exact' if e1 else 'not exact'})")
         rows.append(
-            f"| {label} | {hit5}/{len(subset)} ({100*hit5/len(subset):.1f}%) | "
-            f"{cite_correct}/{len(subset)} ({100*cite_correct/len(subset):.1f}%) |"
+            f"| {label} | {chapter5}/{n} ({100*chapter5/n:.0f}%) | {exact5}/{n} ({100*exact5/n:.0f}%) "
+            f"| {exact1}/{n} ({100*exact1/n:.0f}%) |"
         )
-    return (
-        "| Chunking | hit@5 (Q15–35) | top-1 subsection exact |\n"
-        "| --- | --- | --- |\n" + "\n".join(rows)
+
+    table = (
+        "| Chunking | Right chapter in top 5 | Exact subsection in top 5 | Exact subsection at rank 1 |\n"
+        "| --- | --- | --- | --- |\n" + "\n".join(rows)
     )
+    trap_lines = [f"- **{qid}:** " + "; ".join(v) for qid, v in traps.items()]
+    return table + ("\n\n" + "\n".join(trap_lines) if trap_lines else "")
 
 
 if __name__ == "__main__":
     import yaml
 
     payload = yaml.safe_load((ROOT / "eval" / "questions.yaml").read_text(encoding="utf-8"))
-    print(run_chunking_table(payload))
+    md = run_chunking_table(payload)
+    (ROOT / "eval" / "chunking_table.md").write_text(md + "\n", encoding="utf-8")
+    print(md)

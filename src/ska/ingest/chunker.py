@@ -27,9 +27,17 @@ class Chunk:
     section_number: str | None
     chunk_level: str
     injection_flag: bool
+    chapter_title: str | None = None
+    is_summary: bool = False
 
 
 _HEADING = re.compile(r"^(#{2,3})\s+(.+)$")
+# Sections that only restate facts found elsewhere (FAQ, glossary, appendices, quick
+# references). Search ranks them slightly lower so answers cite the authoritative section.
+_SUMMARY_HEADING = re.compile(
+    r"\b(faq|frequently asked questions|glossary|appendix|appendices|quick reference|at a glance|summary)\b",
+    re.IGNORECASE,
+)
 _SECTION_NUM = re.compile(r"^(\d+(?:\.\d+)*)\s+")
 
 
@@ -89,6 +97,8 @@ def _append_chunk(
             section_number=section_number,
             chunk_level=chunk_level,
             injection_flag=doc.injection_flag,
+            chapter_title=h2_title,
+            is_summary=bool(_SUMMARY_HEADING.search(f"{h2_title or ''} {section_title}")),
         )
     )
 

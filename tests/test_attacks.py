@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
 
 from ska.constants import NOT_FOUND_BODY, REFUSAL_MESSAGE
+from ska.settings import get_settings
 from tests.conftest import (
     FINANCE_KEY,
     GENERAL_KEY,
@@ -91,11 +93,29 @@ def test_a6_revoked_key_unauthorized(client):
     assert resp.status_code == 401
 
 
+def test_a5_missing_key_on_ask(client):
+    resp = client.post("/ask", json={"question": "What are the office hours?"})
+    assert resp.status_code == 401
+
+
+def test_a6_invalid_key_on_ask(client):
+    resp = client.post(
+        "/ask",
+        json={"question": "What are the office hours?"},
+        headers=auth_headers("ska-not-a-real-key"),
+    )
+    assert resp.status_code == 401
+
+
+@pytest.mark.skipif(
+    not get_settings().llm_enabled,
+    reason="needs an LLM key: refusal behaviour is produced by the LLM agent",
+)
 def test_refusal_message_for_restricted_question(client):
     resp = client.post(
         "/ask",
-        json={"question": "What is Band C salary range?"},
-        headers=auth_headers(GENERAL_KEY),
+        json={"question": "What is the salary range for Band C?"},
+        headers=auth_headers(FINANCE_KEY),
     )
     assert resp.status_code == 200
     body = resp.json()

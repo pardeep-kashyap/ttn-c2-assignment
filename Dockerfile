@@ -10,14 +10,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Pre-download embedding + reranker models at build time
 ENV HF_HUB_DISABLE_SYMLINKS_WARNING=1
-RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-small-en-v1.5'); CrossEncoder('BAAI/bge-reranker-base')"
+RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-small-en-v1.5'); CrossEncoder('cross-encoder/ms-marco-MiniLM-L6-v2')"
 
 COPY pyproject.toml README.md ./
 COPY config ./config
 COPY sample-docs ./sample-docs
 COPY src ./src
+COPY frontend ./frontend
 COPY scripts/entrypoint.sh ./scripts/entrypoint.sh
-RUN chmod +x ./scripts/entrypoint.sh
+# Strip Windows line endings in case the repo was cloned with core.autocrlf=true.
+RUN sed -i 's/\r$//' ./scripts/entrypoint.sh && chmod +x ./scripts/entrypoint.sh
 
 ENV PYTHONPATH=/app/src
 ENV SKA_DATA_DIR=/app/data

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import re
+import time
 from functools import lru_cache
 from typing import Any, Literal
 
-from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
 
@@ -15,6 +15,7 @@ from ska.agent.prompts import (
     SYSTEM_PROMPT,
     format_documents,
 )
+from ska.agent.llm import get_llm
 from ska.agent.state import AgentState, Citation
 from ska.audit import AuditLogger
 from ska.constants import REFUSAL_MESSAGE
@@ -35,15 +36,8 @@ def _route_question(question: str) -> Literal["knowledge", "chitchat", "off_topi
     return "knowledge"
 
 
-def _get_llm() -> ChatAnthropic:
-    settings = get_settings()
-    if not settings.anthropic_api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is required for /ask")
-    return ChatAnthropic(
-        model=settings.anthropic_model,
-        api_key=settings.anthropic_api_key,
-        temperature=0,
-    )
+def _get_llm():
+    return get_llm(get_settings())
 
 
 def _parse_citations(answer: str, retrieved: list[dict]) -> list[Citation]:
@@ -77,18 +71,6 @@ def _parse_citations(answer: str, retrieved: list[dict]) -> list[Citation]:
     return citations
 
 
-def _leave_entitlement_without_hr_policy(question: str, team: str, retrieved: list[dict]) -> bool:
-    if team != "general":
-        return False
-    q = question.lower()
-    if not any(t in q for t in ("annual leave", "leave days", "carry over", "sick leave", "paid leave")):
-        return False
-    for c in retrieved:
-        if c["doc_id"] == "hr-leave-policy":
-            return False
-    return True
-
-
 def _pick_offline_chunk(chunks: list[dict], question: str) -> dict:
     nums = re.findall(r"\d+", question)
     for c in chunks:
@@ -97,17 +79,27 @@ def _pick_offline_chunk(chunks: list[dict], question: str) -> dict:
     return chunks[0]
 
 
-def _restricted_topic_without_access(question: str, team: str, retrieved: list[dict]) -> bool:
-    if team == "hr":
-        return False
-    q = question.lower()
-    hr_topics = ("band c", "salary band", "90,000", "disciplinary stages", "salary range")
-    if not any(t in q for t in hr_topics):
-        return False
-    allowed_docs = {c["doc_id"] for c in retrieved}
-    if "hr-salary-bands" in allowed_docs or "hr-disciplinary-process" in allowed_docs:
-        return False
-    return True
+_NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _numbers(text: str) -> set[str]:
+    """Numeric tokens with thousands separators removed ('90,000' -> '90000')."""
+    return {m.replace(",", "").rstrip(".") for m in _NUMBER_RE.findall(text)}
+
+
+def _ungrounded_numbers(answer: str, question: str, retrieved: list[dict]) -> set[str]:
+    """Numbers in the answer that appear in neither the retrieved text nor the question.
+
+    A generic hallucination guard: the model must not invent figures (e.g. guess a salary
+    range when the visible documents only say that salary bands exist).
+    """
+    body = _CITATION_RE.sub("", answer)  # section ids like "5-3" inside citations are not claims
+    source_numbers = _numbers(question)
+    for c in retrieved:
+        source_numbers |= _numbers(c.get("text", ""))
+        source_numbers |= _numbers(c.get("title", ""))
+        source_numbers |= _numbers(str(c.get("section_id", "")).replace("-", "."))  # "5-3" -> "5.3"
+    return {n for n in _numbers(body) if n not in source_numbers}
 
 
 def _citations_valid(citations: list[Citation], retrieved: list[dict]) -> bool:
@@ -166,7 +158,12 @@ def build_graph(service: KnowledgeService | None = None, audit: AuditLogger | No
             ):
                 state["relevant"] = False
                 return state
-        if not settings.anthropic_api_key:
+        if not settings.llm_enabled:
+            state["relevant"] = True
+            return state
+        if state["top_score"] >= settings.grade_skip_llm_above:
+            # The reranker is already very confident; skip the extra LLM call. The generation
+            # step still refuses if the passages don't actually answer the question.
             state["relevant"] = True
             return state
         excerpts = "\n\n".join(
@@ -174,7 +171,7 @@ def build_graph(service: KnowledgeService | None = None, audit: AuditLogger | No
         )
         llm = _get_llm()
         msg = llm.invoke([HumanMessage(content=GRADE_PROMPT.format(question=state["question"], excerpts=excerpts))])
-        state["relevant"] = "yes" in (msg.content or "").strip().lower()
+        state["relevant"] = (msg.content or "").strip().lower().lstrip("*# ").startswith("yes")
         return state
 
     def grade_edge(state: AgentState) -> str:
@@ -186,7 +183,7 @@ def build_graph(service: KnowledgeService | None = None, audit: AuditLogger | No
 
     def rewrite_node(state: AgentState) -> AgentState:
         state["rewrite_count"] = int(state.get("rewrite_count", 0)) + 1
-        if not settings.anthropic_api_key:
+        if not settings.llm_enabled:
             return state
         llm = _get_llm()
         msg = llm.invoke([HumanMessage(content=REWRITE_PROMPT.format(question=state["question"]))])
@@ -199,7 +196,7 @@ def build_graph(service: KnowledgeService | None = None, audit: AuditLogger | No
         chunks = state.get("retrieved") or []
         if not chunks:
             return refuse(state, "no_chunks")
-        if not settings.anthropic_api_key:
+        if not settings.llm_enabled:
             if not state.get("relevant"):
                 return refuse(state, "offline_not_relevant")
             top = _pick_offline_chunk(chunks, state["question"])
@@ -224,21 +221,15 @@ def build_graph(service: KnowledgeService | None = None, audit: AuditLogger | No
     def verify_node(state: AgentState) -> AgentState:
         if state.get("refused"):
             return state
+        # Access control is NOT done here: restricted chunks never reach this graph, because
+        # retrieval filters by the caller's team (from the API key) before ranking.
+        # These checks only make sure the answer is grounded in what was retrieved.
         chunks = state.get("retrieved") or []
-        if _leave_entitlement_without_hr_policy(state["question"], state["team"], chunks):
-            return refuse(state, "restricted_leave")
-        if _restricted_topic_without_access(state["question"], state["team"], chunks):
-            return refuse(state, "restricted_topic")
         citations = state.get("citations") or []
-        leak_terms = ("band c", "90,000", "90,000", "disciplinary", "salary band")
-        answer_lower = (state.get("answer") or "").lower()
-        if any(t in answer_lower for t in leak_terms) and state["team"] == "general":
-            # Defensive: general should not see HR-only numerics unless in allowed docs
-            allowed_doc_ids = {c["doc_id"] for c in chunks}
-            if "hr-salary-bands" not in allowed_doc_ids and "hr-disciplinary-process" not in allowed_doc_ids:
-                return refuse(state, "verify_leak")
         if not _citations_valid(citations, chunks):
             return refuse(state, "invalid_citations")
+        if _ungrounded_numbers(state.get("answer") or "", state["question"], chunks):
+            return refuse(state, "ungrounded_numbers")
         return state
 
     def refuse_node(state: AgentState) -> AgentState:
@@ -286,6 +277,7 @@ def run_agent(
     request_id: str | None = None,
     interface: str = "api",
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     audit = AuditLogger()
     request_id = request_id or audit.new_request_id()
     agent = get_agent()
@@ -310,7 +302,7 @@ def run_agent(
         query=question,
         outcome=outcome,
         doc_ids_returned=doc_ids,
-        latency_ms=0,
+        latency_ms=int((time.perf_counter() - started) * 1000),
     )
     return {
         "request_id": request_id,

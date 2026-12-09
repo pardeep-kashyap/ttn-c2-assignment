@@ -15,6 +15,18 @@ from ska.settings import Settings, get_settings
 logger = logging.getLogger(__name__)
 
 
+# Models are shared by every KnowledgeIndex in the process (API, MCP, eval variants),
+# so each is loaded into memory once.
+@lru_cache(maxsize=2)
+def _load_embedder(model_name: str) -> SentenceTransformer:
+    return SentenceTransformer(model_name)
+
+
+@lru_cache(maxsize=1)
+def _load_reranker() -> Reranker:
+    return Reranker()
+
+
 class KnowledgeIndex:
     """NumPy vector store + BM25 hybrid search with team filter before ranking."""
 
@@ -50,13 +62,13 @@ class KnowledgeIndex:
     @property
     def embedder(self) -> SentenceTransformer:
         if self._embedder is None:
-            self._embedder = SentenceTransformer(self.settings.embedding_model)
+            self._embedder = _load_embedder(self.settings.embedding_model)
         return self._embedder
 
     @property
     def reranker(self) -> Reranker:
         if self._reranker is None:
-            self._reranker = Reranker()
+            self._reranker = _load_reranker()
         return self._reranker
 
     def _allowed_chunk_ids(self, team: str) -> set[str]:
@@ -126,7 +138,16 @@ class KnowledgeIndex:
 
         if not use_rerank:
             return candidates[:top_k]
-        return self.reranker.rerank(query, candidates, top_k=top_k)
+        ranked = self.reranker.rerank(query, candidates, top_k=len(candidates))
+        # Summary sections (FAQ, glossary, appendices) restate facts from the main sections;
+        # rank them slightly lower so the authoritative section is cited first.
+        penalty = self.settings.summary_section_penalty
+        if penalty < 1.0:
+            for hit in ranked:
+                if hit.metadata.get("is_summary"):
+                    hit.score *= penalty
+            ranked.sort(key=lambda h: h.score, reverse=True)
+        return ranked[:top_k]
 
 
 @lru_cache(maxsize=1)

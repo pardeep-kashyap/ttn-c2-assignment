@@ -14,3 +14,19 @@ data/
 logs/
 .DS_Store
 Thumbs.db
+# Local editor / AI tool settings
+.claude/
+.cursor/
+.vscode/
+.idea/
+
+# Secrets and local env files (only .env.example is committed)
+.env.*
+!.env.example
+
+# Personal working notes (kept locally, not published)
+PLAN.md
+docs/SUBMISSION.md
+docs/RECORDING.md
+scripts/demo_recording.ps1
+scripts/fresh_clone_smoke.ps1

@@ -13,6 +13,11 @@ def test_mcp_a6_revoked_key(mcp_client):
     assert resp.status_code == 401
 
 
+def test_mcp_a6_invalid_key(mcp_client):
+    resp = mcp_client.post("/mcp", json={}, headers=auth_headers("ska-not-a-real-key"))
+    assert resp.status_code == 401
+
+
 def test_mcp_health_not_blocked(mcp_client):
     # MCP app may not expose /health; auth middleware skips /health if added later.
     resp = mcp_client.get("/health")

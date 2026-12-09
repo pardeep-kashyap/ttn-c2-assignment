@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ska.agent.graph import run_agent
@@ -16,6 +19,8 @@ app = FastAPI(title="Secure Knowledge Assistant", version="0.1.0")
 key_store = ApiKeyStore()
 service = KnowledgeService()
 audit = AuditLogger()
+
+_FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "index.html"
 
 
 class AskRequest(BaseModel):
@@ -50,6 +55,14 @@ def authenticate(
     return result.record
 
 
+@app.get("/")
+def chat_ui() -> FileResponse:
+    """Minimal browser UI for manual testing (demo keys only)."""
+    if not _FRONTEND.is_file():
+        raise HTTPException(status_code=404, detail={"error": "frontend_missing"})
+    return FileResponse(_FRONTEND, media_type="text/html")
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -57,12 +70,36 @@ def health() -> dict[str, str]:
 
 @app.post("/ask")
 def ask(body: AskRequest, record=Depends(authenticate)) -> dict[str, Any]:
-    return run_agent(
-        team=record.team,
-        question=body.question,
-        key_id=record.key_id,
-        interface="api",
-    )
+    started = time.perf_counter()
+    try:
+        return run_agent(
+            team=record.team,
+            question=body.question,
+            key_id=record.key_id,
+            interface="api",
+        )
+    except Exception as exc:  # LLM outage, no credit, rate limit, network...
+        # Log the failure (never the key or document text) and return a clean 503
+        # instead of a stack trace.
+        audit.write(
+            request_id=audit.new_request_id(),
+            key_id=record.key_id,
+            team=record.team,
+            interface="api",
+            tool="ask",
+            query=body.question,
+            outcome="error",
+            doc_ids_returned=[],
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        logging.getLogger(__name__).warning("ask failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "llm_unavailable",
+                "message": "The answer service is temporarily unavailable. Please try again later.",
+            },
+        ) from None
 
 
 @app.post("/search")

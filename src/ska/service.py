@@ -50,6 +50,7 @@ class KnowledgeService:
                     "title": meta["title"],
                     "section_id": meta["section_id"],
                     "section_title": meta["section_title"],
+                    "chapter_title": meta.get("chapter_title") or None,
                     "version": meta["version"],
                     "score": round(hit.score, 4),
                 }
