@@ -1,3 +1,8 @@
+# Architecture
+
+How a request flows through the Secure Knowledge Assistant. An image version is in [`architecture.png`](architecture.png).
+
+```mermaid
 flowchart TB
   subgraph clients [Clients]
     UI[Web UI and company apps]
@@ -38,3 +43,9 @@ flowchart TB
   Svc --> Audit
   Docs --> Index
   Index --> Search
+```
+
+- **Every request** (REST API or MCP) passes the same API-key check, which decides the caller's team; missing, invalid or revoked keys get 401.
+- **Access control lives in the search code**: the team filter runs before any ranking, so restricted text never reaches the reranker, the LLM or the response.
+- **Only answer writing** uses an external LLM; embeddings and reranking run locally.
+- **Every call** is written to the audit log, without keys or document text.

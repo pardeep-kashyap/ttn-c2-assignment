@@ -71,6 +71,8 @@ curl -s -X POST http://localhost:8000/ask \
 
 ## Architecture
 
+Diagrams: [architecture](docs/architecture.md) ([image](docs/architecture.png)) · [agent graph](docs/graph.md) ([image](docs/agent-graph.png)).
+
 ```mermaid
 flowchart TB
   UI[Web UI / company apps] --> API[Fastify REST API :8000]
@@ -87,7 +89,7 @@ flowchart TB
   Svc --> Audit[JSONL audit log]
 ```
 
-The agent ([`docs/graph.mmd`](docs/graph.mmd), exported from the code with `npm run export-graph`):
+The agent ([`docs/graph.md`](docs/graph.md), exported from the code with `npm run export-graph`):
 
 ```mermaid
 graph TD;
