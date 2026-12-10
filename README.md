@@ -149,10 +149,12 @@ Open **http://localhost:8000/** and pick who you are on the left; every request 
 
 ```bash
 npm run mcp-client -- tools
-npm run mcp-client -- --key ska-general-dev call list_sources
-npm run mcp-client -- call search_knowledge query="lost laptop" top_k=3
-npm run mcp-client -- --key ska-finance-dev call get_document_section doc_id=hr-salary-bands section_id=band-structure
+npm run mcp-client -- --key ska-general-dev --brief call list_sources
+npm run mcp-client -- --brief call search_knowledge query="lost laptop" top_k=3
+npm run mcp-client -- --key ska-finance-dev --brief call get_document_section doc_id=hr-salary-bands section_id=band-structure
 ```
+
+`--brief` prints a readable summary (one line per document or result); leave it out to see the raw JSON the tool returns. The default key is `ska-hr-dev`, the default URL `http://localhost:8001/mcp`.
 
 Add it to Claude Code (the key decides the team):
 

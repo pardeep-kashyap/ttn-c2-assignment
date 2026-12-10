@@ -92,11 +92,13 @@ function coerce(value: string): string | number {
 const rawArgs = process.argv.slice(2);
 let url = "http://localhost:8001/mcp";
 let key: string | null = "ska-hr-dev";
+let brief = false;
 const positional: string[] = [];
 for (let i = 0; i < rawArgs.length; i++) {
   const token = rawArgs[i]!;
   if (token === "--url") url = rawArgs[++i] ?? url;
   else if (token === "--key") key = rawArgs[++i] ?? key;
+  else if (token === "--brief") brief = true;
   else positional.push(token);
 }
 const cmd = positional[0];
@@ -135,5 +137,24 @@ if (cmd === "tools") {
   }
   const result = await client.request("tools/call", { name: tool, arguments: arguments_ });
   const payload = (result.result as { content?: Array<{ text?: string }> } | undefined)?.content?.[0]?.text;
-  console.log(payload ?? JSON.stringify(result, null, 2));
+  if (brief && payload) console.log(summarise(JSON.parse(payload) as Record<string, any>));
+  else console.log(payload ?? JSON.stringify(result, null, 2));
+}
+
+/** Human-readable one-line-per-item view of a tool result (--brief). */
+function summarise(body: Record<string, any>): string {
+  if (Array.isArray(body.sources)) {
+    return [
+      `${body.sources.length} documents visible:`,
+      ...body.sources.map((s: any) => `  ${String(s.team).padEnd(8)} ${String(s.doc_id).padEnd(28)} v${s.version}  ${s.title}`),
+    ].join("\n");
+  }
+  if (Array.isArray(body.results)) {
+    if (!body.results.length) return "No matching content found.";
+    return body.results
+      .map((r: any, i: number) => `  #${i + 1}  ${Number(r.score).toFixed(3)}  ${r.doc_id} § ${r.section_id}  (${r.section_title})`)
+      .join("\n");
+  }
+  if (body.error) return `${body.error}: ${body.message ?? ""}`.trim();
+  return `${body.title} § ${body.section_title} (v${body.version}): ${String(body.text ?? "").slice(0, 160)}…`;
 }
