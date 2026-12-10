@@ -6,6 +6,16 @@ import { embedTexts } from "./models.js";
 import { getRerankerInstance, type RankedHit } from "./rerank.js";
 import { getSettings } from "../settings.js";
 
+/** "Title > Chapter > Section" followed by the section text. */
+export function withHeading(meta: Record<string, unknown>): string {
+  const heading = [meta.title, meta.chapter_title, meta.section_title]
+    .map((p) => String(p ?? "").trim())
+    .filter(Boolean)
+    .join(" > ");
+  const body = String(meta.text ?? "");
+  return heading ? `${heading}\n\n${body}` : body;
+}
+
 export class KnowledgeIndex {
   private settings: ReturnType<typeof getSettings>;
 
@@ -136,11 +146,14 @@ export class KnowledgeIndex {
     const candidates: RankedHit[] = [];
     for (const chunkId of fusedIds) {
       const meta = { ...this.chunkById.get(chunkId)! };
-      const text = String(meta.text ?? "");
       candidates.push({
         chunkId,
         score: fused.get(chunkId) ?? 0,
-        text,
+        // The reranker scores the passage together with its heading (document > chapter >
+        // section), the same context the embeddings get. Without it, a section titled
+        // "Redundancy and Restructuring" looks unrelated to a question about restructuring.
+        // Results still return the plain section text (metadata.text).
+        text: withHeading(meta),
         metadata: meta,
       });
     }

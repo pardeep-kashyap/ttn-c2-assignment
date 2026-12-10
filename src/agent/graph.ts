@@ -3,6 +3,7 @@ import { AuditLogger } from "../audit.js";
 import { REFUSAL_MESSAGE } from "../constants.js";
 import { KnowledgeService } from "../service.js";
 import { getSettings } from "../settings.js";
+import { withHeading } from "../retrieval/search.js";
 import { getLlm } from "./llm.js";
 import {
   fill,
@@ -168,12 +169,12 @@ export function buildGraph(
       }
       if (!settings.llmEnabled) return { relevant: true };
       if (state.topScore >= settings.gradeSkipLlmAbove) return { relevant: true };
+      // Show the grader each whole passage with its heading. Sections are short (~100
+      // words); cutting them (previously at 400 characters) hid answers that sit late
+      // in a section. The cap only guards against unusually long sections.
       const excerpts = chunks
         .slice(0, 3)
-        .map(
-          (c) =>
-            `- ${c.title} § ${c.section_id}: ${String(c.text).slice(0, 400)}`,
-        )
+        .map((c) => `- ${withHeading(c)}`.slice(0, 2000))
         .join("\n\n");
       const llm = getLlm();
       const msg = await llm.invoke([

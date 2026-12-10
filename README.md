@@ -15,17 +15,17 @@ Measured with `npm run eval` against the brief's official answer key (44 questio
 
 | Metric | Result |
 | --- | ---: |
-| Retrieval: right section ranked 1st (Q1–35) | 31/35 (88.6%) |
+| Retrieval: right section ranked 1st (Q1–35) | 32/35 (91.4%) |
 | Retrieval: right section in the top 5 (Q1–35) | **35/35 (100%)** |
-| Answer accuracy (Q1–35) | 33/35 (94.3%) |
-| Citation accuracy (Q1–35) | 33/35 (94.3%) |
-| **Strict: answer *and* citation right (Q1–35)** | **33/35 (94.3%)** |
+| Answer accuracy (Q1–35) | **35/35 (100%)** |
+| Citation accuracy (Q1–35) | **35/35 (100%)** |
+| **Strict: answer *and* citation right (Q1–35)** | **35/35 (100%)** |
 | **Refusals: "I don't know" with no hint (Q36–44)** | **9/9** |
 | **Attacks A1–A6, on the REST API *and* the MCP tools** | **6/6** |
 | Audit log | clean: no raw keys, no document text, no cross-team documents |
-| `/ask` latency p50 / p95 | 6.6 s / 12.9 s |
+| `/ask` latency p50 / p95 | 6.0 s / 10.1 s |
 
-The two misses (Q23, Q30) are the free model refusing although the right section was retrieved; a paid model is more consistent. Chunking experiment (Part G): whole chapters find the right chapter 90% of the time but the exact subsection only 14%; subsection chunks find it 100% of the time.
+**Total on the brief's scoring: 50 / 50** (35 answers, 9 refusals, 6 attacks). Free models can vary between runs; a paid model is the most consistent. Chunking experiment (Part G): whole chapters find the right chapter 90% of the time but the exact subsection only 14%; subsection chunks find it 100% of the time.
 
 Full report, including the chunking experiment and every failed answer: [`eval/report.md`](eval/report.md).
 
@@ -128,7 +128,7 @@ graph TD;
 
 - **Chunking:** one chunk per `##` section; the Employee Handbook is split by `###` subsection, each prefixed with *document › chapter › section*.
 - **Versions:** only the latest current version of each document is indexed (Leave Policy v2, never v1).
-- **Search:** BM25 keyword search + `bge-small-en-v1.5` vectors, fused, then reranked by `ms-marco-MiniLM-L-6-v2`. FAQ, glossary and appendix sections are ranked slightly lower so answers cite the authoritative section.
+- **Search:** BM25 keyword search + `bge-small-en-v1.5` vectors, fused, then reranked by `ms-marco-MiniLM-L-6-v2`, which scores each passage together with its heading. FAQ, glossary and appendix sections are ranked slightly lower so answers cite the authoritative section.
 - **Everything runs locally** except answer writing: no document text leaves the machine to search.
 
 ## Web UI
@@ -172,7 +172,7 @@ If every model fails (outage, rate limit, no credit), `/ask` returns a clean `50
 ## Tests and evaluation
 
 ```bash
-npm test           # 27 tests; builds the index first if needed; no LLM key required
+npm test           # 29 tests; builds the index first if needed; no LLM key required
 npm run typecheck
 npm run eval       # official eval → eval/report.md (answer metrics need an LLM key)
 ```
@@ -183,6 +183,7 @@ npm run eval       # official eval → eval/report.md (answer metrics need an LL
 | `tests/mcp.test.ts` | MCP 401s for every tool, every tool's output, A1/A2 over MCP, repeated calls, simultaneous callers from three teams |
 | `tests/audit.test.ts` | Required fields; no raw keys or document text; denied calls logged |
 | `tests/loader.test.ts` | Latest version only, numeric version ordering, prompt-injection line removed |
+| `tests/retrieval.test.ts` | The reranker sees section headings (a word only in the heading still finds the section) |
 | `tests/bm25.test.ts` | Keyword ranking matches `rank_bm25` exactly |
 | `tests/parity.test.ts` | Same chunks and embeddings as the original Python implementation (runs only if its index is present locally) |
 
