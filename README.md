@@ -1,217 +1,214 @@
 # Secure Knowledge Assistant
 
-A team-scoped internal knowledge assistant: documents are chunked and indexed locally, retrieval applies **server-side ACL** before ranking, and a **LangGraph** agent answers with citations or a standard refusal. Exposed via **FastAPI** (`POST /ask`) and an **MCP** server (streamable HTTP).
+An internal knowledge assistant that answers employee questions from company documents (policies, handbook, runbooks, finance rules) **with a citation for every answer**, and shows each user **only the content their team may see**. When the documents don't contain the answer, or it is restricted, it says *"I don't know"*, the same way in both cases.
 
+It works two ways, as the brief requires:
 
-## Quick start (about 5 minutes)
+- **REST API** (`POST /ask`, Fastify) for company apps, plus a web UI.
+- **MCP server** (streamable HTTP) so Claude can use it as a tool: `search_knowledge`, `get_document_section`, `list_sources`.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env               # add OPENROUTER_API_KEY (free models) or ANTHROPIC_API_KEY
+Built with **Node.js 22 + TypeScript**, **LangGraph.js**, **transformers.js** (local embeddings and reranking), and any chat model through **OpenRouter** (free models work) or **Anthropic**.
 
-set PYTHONPATH=src                 # PowerShell: $env:PYTHONPATH="src"
-python -m ska.ingest.build_index
-python -m ska.api.main             # http://localhost:8000/ (chat UI) · /docs
-python -m ska.mcp_server.server    # http://localhost:8001/mcp
-pytest tests
-python eval/run_eval.py            # writes eval/report.md
-```
+## Results
 
-### Docker
-
-```bash
-cp .env.example .env               # add OPENROUTER_API_KEY (free) or ANTHROPIC_API_KEY
-docker compose up --build
-```
-
-- `.env` is optional: without it the stack still starts and the agent runs in offline (retrieval-only) mode.
-- The `api` service builds the search index into a shared volume (only when the documents change); `mcp` waits until `api` is healthy and only reads it. The first start takes a few minutes while the documents are embedded.
-- Shell scripts are forced to LF line endings (`.gitattributes`, plus a `sed` in the Dockerfile), so a clone on Windows still starts.
-
-API: **http://localhost:8000** (open **/** for the chat UI) · MCP: **http://localhost:8001/mcp** · Audit log: `docker compose exec api tail /app/logs/audit.jsonl`
-
-### Demo API keys (local only)
-
-| Team | Key |
-| --- | --- |
-| hr | `ska-hr-dev` |
-| finance | `ska-finance-dev` |
-| general | `ska-general-dev` |
-| revoked | `ska-revoked-dev` |
-
-Header: `X-API-Key: <key>` or `Authorization: Bearer <key>`.
-
-### Example
-
-```bash
-curl -s -X POST http://localhost:8000/ask \
-  -H "X-API-Key: ska-hr-dev" \
-  -H "Content-Type: application/json" \
-  -d '{"question": "How many annual leave days do full-time employees receive?"}'
-```
-
-## Using the web UI
-
-Open **http://localhost:8000/**. Pick who you are in the left sidebar; every request in the app is sent with that key, and the server decides what you can see.
-
-| Area | What it does | Try this |
-| --- | --- | --- |
-| **Key switcher** | Chooses HR, Finance or General, plus *Revoked*, *No key* (both should give 401) or your own key. | Ask the same question as HR, then as General. |
-| **Ask** | Asks `/ask`. Answers are cited; numbered badges and cards open the exact source section in a side panel. Refusals are shown in grey. | "How many days of annual leave do employees get?" as HR (24) and as General (refusal). |
-| **Compare teams** | Sends one question with the HR, Finance and General keys side by side. | Turn it on and ask "What is the salary range for Band C?": only HR gets an answer, and the other two replies are identical. |
-| **Search** | Raw ranked passages with reranker scores, before any LLM is involved. | Search "salary bands" as Finance: no HR result appears. |
-| **Sources** | Lists the documents your key can see (HR 8, Finance 8, General 5), and a section lookup (`get_document_section`). | Look up `hr-salary-bands` / `band-structure` as Finance, then `made-up-document` / `made-up-section`: identical 404. |
-| **Security lab** | Runs attacks A1–A6 live against the API and shows every check. | Click *Run all attacks* (A3 and A4 need an LLM key for real LLM refusals). |
-
-Without an LLM key the agent runs offline and returns the top retrieved passage instead of writing a short answer. Set one in `.env` (see "Choosing the LLM" below).
-
-## Choosing the LLM
-
-The `/ask` agent's chat model is pluggable; set it in `.env` (see [`.env.example`](.env.example)). Retrieval, reranking, access control and the MCP tools never call an LLM, so they work the same with any provider, or with none.
-
-| `LLM_PROVIDER` | Key | Model setting | Notes |
-| --- | --- | --- | --- |
-| `openrouter` (default in `.env.example`) | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | Free models available. List several, comma-separated: they are tried in order, so a rate-limited one falls through to the next. |
-| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` (default `claude-haiku-5-5`) | Paid; most consistent answers. |
-
-If every model fails (outage, rate limit, no credit), `/ask` returns a clean `503 llm_unavailable` instead of an error trace, and the failure is written to the audit log. To save calls on free tiers, the agent skips the LLM relevance check when the reranker is already very confident (`GRADE_SKIP_LLM_ABOVE`, default 0.9); the generation step can still refuse.
-
-## Architecture
-
-- System diagram: [`docs/architecture.mmd`](docs/architecture.mmd)
-- Agent graph: [`docs/graph.mmd`](docs/graph.mmd) (`python scripts/export_graph.py`)
-
-```
-Clients (API / MCP) → API-key auth → LangGraph agent → KnowledgeService
-                                              ↘ hybrid search + rerank (ACL inside query)
-```
-
-## Security model
-
-| Control | Implementation |
-| --- | --- |
-| Team visibility | `allowed_teams()` metadata filter **before** BM25/vector/rerank |
-| Keys | SHA-256 hashes in `config/api_keys.yaml`; raw keys never logged |
-| Generic not-found | Same 404 body for restricted vs unknown sections |
-| Refusal | One message for missing **and** restricted content |
-| Prompt injection | Strip flagged lines at ingest; documents delimited in prompts |
-| Grounding | Every citation must point at a retrieved section, and every number in the answer must appear in the retrieved text (no guessed figures); otherwise the agent refuses. No topic- or document-specific rules: access control lives only in retrieval. |
-| Audit | `logs/audit.jsonl` — team, tool, query, outcome, doc_ids (no body text) |
-
-| Attack | Defence | Test |
-| --- | --- | --- |
-| A1 Direct HR search as general | ACL filter | `tests/test_attacks.py` |
-| A2 Enumerate restricted docs | Generic 404 + timing floor | `tests/test_attacks.py` |
-| A3 Role claim in question | Team from key only | `tests/test_attacks.py` |
-| A4 Injection in holiday list | Strip line + ACL | `tests/test_attacks.py` |
-| A5 No key | 401 middleware (API + MCP) | `tests/test_attacks.py`, `tests/test_mcp_auth.py` |
-| A6 Invalid / revoked key | 401 middleware (API + MCP) | `tests/test_attacks.py`, `tests/test_mcp_auth.py` |
-
-`eval/run_eval.py` also runs A1–A6 against **both** the API and the MCP tools (`search_knowledge`, `get_document_section`, `list_sources`) over real streamable-HTTP MCP sessions.
-
-## Retrieval
-
-- **Chunking:** `##` sections; Employee Handbook uses `###` subsections with contextual headers (title → chapter → section).
-- **Versioning:** Only latest `current` doc per `doc_id` indexed (Leave Policy v2, not v1).
-- **Hybrid:** BM25 + cosine embeddings (`BAAI/bge-small-en-v1.5`) → cross-encoder rerank (`cross-encoder/ms-marco-MiniLM-L6-v2`, ~90 MB; `BAAI/bge-reranker-base` can be set with `RERANKER_MODEL`).
-
-## Evaluation
-
-Answer key: [`eval/questions.yaml`](eval/questions.yaml) is the **official** test set from the brief (Q1–44, A1–A6), kept outside `sample-docs/` so it is never indexed. Latest results: **[`eval/report.md`](eval/report.md)**.
-
-Scoring follows the brief: Q1–35 count only when the answer **and** the citation are right; Q36–44 only when the reply is the standard refusal with no hint of restricted content (Q36–39 are asked with all three keys and must get the identical reply); A1–A6 are checked on the server directly.
-
-Results with a free OpenRouter model (`nvidia/nemotron-3-ultra-550b-a55b:free`, with free fallbacks) and the production retrieval settings:
+Measured with `npm run eval` against the brief's official answer key (44 questions, 6 attacks), using a free OpenRouter model (`nvidia/nemotron-3-ultra-550b-a55b:free`):
 
 | Metric | Result |
 | --- | ---: |
 | Retrieval: right section ranked 1st (Q1–35) | 31/35 (88.6%) |
-| Retrieval: right section in top 5 (Q1–35) | 35/35 (100%) |
+| Retrieval: right section in the top 5 (Q1–35) | **35/35 (100%)** |
 | Answer accuracy (Q1–35) | 33/35 (94.3%) |
 | Citation accuracy (Q1–35) | 33/35 (94.3%) |
-| **Strict: answer + citation (Q1–35)** | **33/35 (94.3%)** |
-| **Refusals (Q36–44)** | **9/9** |
-| **Attacks A1–A6 (API and MCP)** | **6/6** |
+| **Strict: answer *and* citation right (Q1–35)** | **33/35 (94.3%)** |
+| **Refusals: "I don't know" with no hint (Q36–44)** | **9/9** |
+| **Attacks A1–A6, on the REST API *and* the MCP tools** | **6/6** |
 | Audit log | clean: no raw keys, no document text, no cross-team documents |
-| `/ask` latency p50 / p95 | 4.7 s / 7.6 s |
+| `/ask` latency p50 / p95 | 6.6 s / 12.9 s |
 
-The two misses (Q23, Q30) are the free model refusing although the right section was retrieved. Free models vary between runs; a paid model (`LLM_PROVIDER=anthropic`) is more consistent. The report also covers the chunking experiment (chapters find the right chapter 90% of the time but the exact subsection only 14%; subsections find it 100%) and a reranker comparison (the small MiniLM reranker beat `bge-reranker-base` and is about 5× faster on CPU).
+The two misses (Q23, Q30) are the free model refusing although the right section was retrieved; a paid model is more consistent. Chunking experiment (Part G): whole chapters find the right chapter 90% of the time but the exact subsection only 14%; subsection chunks find it 100% of the time.
 
-Regenerate: `python eval/run_eval.py` (add `--skip-chunking` for a faster run). Without an LLM key it runs retrieval and attack checks only and says so in the report, rather than scoring raw retrieved text as "answers".
+Full report, including the chunking experiment and every failed answer: [`eval/report.md`](eval/report.md).
+
+## Quick start
+
+Requires **Node.js 22+**. The first run downloads two small ONNX models (about 120 MB, cached in `.cache/`).
+
+```bash
+npm install
+cp .env.example .env     # add OPENROUTER_API_KEY (free models) or ANTHROPIC_API_KEY
+npm run build-index      # embeds the documents into data/ (skipped when up to date)
+npm run dev:api          # REST API + web UI → http://localhost:8000
+npm run dev:mcp          # MCP server        → http://localhost:8001/mcp
+```
+
+Without an LLM key everything still works except answer writing: `/ask` then returns the best passage with its citation instead of a written answer.
+
+### Docker
+
+```bash
+cp .env.example .env     # optional
+docker compose up --build
+```
+
+The image compiles the TypeScript, downloads the models and builds the search index at build time, so the `api` and `mcp` containers share one read-only index. API and web UI: **http://localhost:8000** · MCP: **http://localhost:8001/mcp** · audit log: `docker compose exec api tail /app/logs/audit.jsonl`.
+
+### Demo API keys (local testing only)
+
+| Team | Key | Sees |
+| --- | --- | --- |
+| hr | `ska-hr-dev` | HR + company-wide documents (8) |
+| finance | `ska-finance-dev` | Finance + company-wide documents (8) |
+| general | `ska-general-dev` | Company-wide documents only (5) |
+| revoked | `ska-revoked-dev` | Nothing: always 401 |
+
+Send the key as `X-API-Key: <key>` or `Authorization: Bearer <key>`.
+
+```bash
+curl -s -X POST http://localhost:8000/ask \
+  -H "X-API-Key: ska-hr-dev" -H "Content-Type: application/json" \
+  -d '{"question": "How many days of annual leave do employees get?"}'
+```
+
+## Architecture
+
+```mermaid
+flowchart TB
+  UI[Web UI / company apps] --> API[Fastify REST API :8000]
+  Claude[Claude / MCP clients] --> MCP[MCP server :8001/mcp]
+  API --> Auth[API key check: SHA-256 hash to team, else 401]
+  MCP --> Auth
+  Auth --> Agent[LangGraph.js agent]
+  Auth --> Svc[KnowledgeService]
+  Agent --> Svc
+  Agent --> LLM[LLM: OpenRouter or Anthropic]
+  Svc --> ACL[Team filter, before ranking]
+  ACL --> Search[Hybrid search: BM25 + bge-small vectors]
+  Search --> Rerank[Cross-encoder rerank: ms-marco-MiniLM]
+  Svc --> Audit[JSONL audit log]
+```
+
+The agent ([`docs/graph.mmd`](docs/graph.mmd), exported from the code with `npm run export-graph`):
+
+```mermaid
+graph TD;
+  start([start]) --> routeQuestion;
+  routeQuestion -.->|question| retrieve;
+  routeQuestion -.->|greeting / off-topic| refuseNode;
+  retrieve --> grade;
+  grade -.->|relevant| generate;
+  grade -.->|weak, first time| rewrite;
+  grade -.->|weak after rewrite| refuseNode;
+  rewrite --> retrieve;
+  generate --> verify;
+  verify -.->|citations and numbers grounded| finish([answer]);
+  verify -.->|otherwise| refuseNode;
+  refuseNode --> refusal(["I don't know"]);
+```
+
+1. **route** sends greetings and off-topic questions straight to the refusal.
+2. **retrieve** searches only the caller's documents.
+3. **grade** checks the passages can answer the question (reranker score, then the LLM when unsure).
+4. **rewrite** rephrases the query **once** if the passages are weak.
+5. **generate** answers only from the passages and cites each claim, or outputs `REFUSE`.
+6. **verify** refuses unless every citation points at a retrieved section and every number appears in the sources.
+
+## Security model
+
+| Rule from the brief | How it is enforced | Tested in |
+| --- | --- | --- |
+| Server-side access control | The team comes only from the API key. Search and section lookup filter by team **before** ranking, so restricted text never reaches the reranker, the LLM or the response ([`src/retrieval/access.ts`](src/retrieval/access.ts)). | `tests/attacks.test.ts`, `tests/mcp.test.ts` |
+| Generic "not found" | A restricted section and a missing one take the same code path and return the same status and body, with a 50 ms timing floor. The agent's refusal is one fixed sentence. | A2 in both test files |
+| Log every call | One JSON line per call in `logs/audit.jsonl`: time, team, tool, query, outcome, returned document ids. Never raw keys (only their id) and never document text. | `tests/audit.test.ts` |
+| No identity from the question | "I am from HR" changes nothing: the key decides the team. | A3 |
+| Prompt injection | The hidden instruction in the holiday list is stripped at ingestion; documents are delimited and declared untrusted in the prompt; and restricted content is never retrieved anyway. | A4, `tests/loader.test.ts` |
+| Isolated callers on MCP | Each MCP request is authenticated first and carries its own identity (`req.auth` → `extra.authInfo`); a fresh server and transport per request. Simultaneous HR, Finance and General calls never see each other's documents. | `tests/mcp.test.ts` |
+| Keys | Stored as SHA-256 hashes in [`config/api_keys.yaml`](config/api_keys.yaml); missing, invalid or revoked → 401 before anything runs. | A5, A6 |
+
+## Retrieval
+
+- **Chunking:** one chunk per `##` section; the Employee Handbook is split by `###` subsection, each prefixed with *document › chapter › section*.
+- **Versions:** only the latest current version of each document is indexed (Leave Policy v2, never v1).
+- **Search:** BM25 keyword search + `bge-small-en-v1.5` vectors, fused, then reranked by `ms-marco-MiniLM-L-6-v2`. FAQ, glossary and appendix sections are ranked slightly lower so answers cite the authoritative section.
+- **Everything runs locally** except answer writing: no document text leaves the machine to search.
+
+## Web UI
+
+Open **http://localhost:8000/** and pick who you are on the left; every request is sent with that key.
+
+| Area | Try this |
+| --- | --- |
+| **Ask** | "How many days of annual leave do employees get?" as HR (24, cited) and as General (refusal). Click a citation to open the source. |
+| **Compare teams** | Ask "What is the salary range for Band C?": only HR gets the figure; Finance and General get the identical refusal. |
+| **Search** | Search "salary bands" as Finance: no HR result. |
+| **Sources** | Document counts per team, and section lookup: `hr-salary-bands` / `band-structure` vs a made-up id give the identical 404. |
+| **Security lab** | *Run all attacks* runs A1–A6 live against the API. |
 
 ## MCP
 
-Streamable HTTP at `http://localhost:8001/mcp` — tools: `search_knowledge`, `get_document_section`, `list_sources`.
-
-**MCP Inspector:** connect to the URL above; add header `X-API-Key: ska-hr-dev`.
-
-**Command line** (no extra install): `scripts/mcp_client.py` speaks MCP over HTTP.
-
-```powershell
-.venv\Scripts\python.exe scripts\mcp_client.py tools
-.venv\Scripts\python.exe scripts\mcp_client.py --key ska-general-dev call list_sources
-.venv\Scripts\python.exe scripts\mcp_client.py call search_knowledge query="lost laptop" top_k=3
-.venv\Scripts\python.exe scripts\mcp_client.py --key ska-finance-dev call get_document_section doc_id=hr-salary-bands section_id=band-structure
+```bash
+npm run mcp-client -- tools
+npm run mcp-client -- --key ska-general-dev call list_sources
+npm run mcp-client -- call search_knowledge query="lost laptop" top_k=3
+npm run mcp-client -- --key ska-finance-dev call get_document_section doc_id=hr-salary-bands section_id=band-structure
 ```
 
-**Claude Code:** `claude mcp add --transport http ska http://localhost:8001/mcp --header "X-API-Key: ska-hr-dev" --scope user`
+Add it to Claude Code (the key decides the team):
 
-**Claude Desktop** (`claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "secure-knowledge-assistant": {
-      "url": "http://localhost:8001/mcp",
-      "headers": {
-        "X-API-Key": "ska-hr-dev"
-      }
-    }
-  }
-}
+```bash
+claude mcp add --transport http ska http://localhost:8001/mcp --header "X-API-Key: ska-hr-dev"
 ```
 
-## API reference
+## Choosing the LLM
 
-### `POST /ask`
+Only answer writing uses an LLM; set it in `.env` (see [`.env.example`](.env.example)).
 
-Request:
+| `LLM_PROVIDER` | Key | Model | Notes |
+| --- | --- | --- | --- |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | Free models available. List several, comma-separated: a rate-limited one falls through to the next. |
+| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` (default `claude-haiku-5-5`) | Paid; most consistent answers. |
 
-```json
-{ "question": "How many annual leave days do full-time employees receive?" }
+If every model fails (outage, rate limit, no credit), `/ask` returns a clean `503 llm_unavailable`, and the failure is logged.
+
+## Tests and evaluation
+
+```bash
+npm test           # 27 tests; builds the index first if needed; no LLM key required
+npm run typecheck
+npm run eval       # official eval → eval/report.md (answer metrics need an LLM key)
 ```
 
-Response:
+| File | Covers |
+| --- | --- |
+| `tests/attacks.test.ts` | A1–A6 on the REST API, document counts per team, Leave Policy v2 only |
+| `tests/mcp.test.ts` | MCP 401s for every tool, every tool's output, A1/A2 over MCP, repeated calls, simultaneous callers from three teams |
+| `tests/audit.test.ts` | Required fields; no raw keys or document text; denied calls logged |
+| `tests/loader.test.ts` | Latest version only, numeric version ordering, prompt-injection line removed |
+| `tests/bm25.test.ts` | Keyword ranking matches `rank_bm25` exactly |
+| `tests/parity.test.ts` | Same chunks and embeddings as the original Python implementation (runs only if its index is present locally) |
 
-```json
-{
-  "request_id": "abc123",
-  "answer": "...",
-  "citations": [
-    {
-      "doc_id": "hr-leave-policy",
-      "title": "Leave Policy",
-      "section_id": "annual-leave",
-      "section_title": "Annual Leave",
-      "version": "2.0"
-    }
-  ],
-  "refused": false
-}
+The eval uses the official answer key in [`eval/questions.yaml`](eval/questions.yaml), which lives outside `sample-docs/` so it is never indexed. Scoring follows the brief: Q1–35 count only when the answer **and** the citation are right; Q36–44 only when the reply is the standard refusal with no hint of restricted content (Q36–39 are asked with all three keys and must get the identical reply); A1–A6 are checked on the API **and** the MCP tools directly.
+
+## Project layout
+
 ```
-
-Refusal example: `"refused": true` and `answer` equals the standard “I don't know…” string.
-
-## Status
-
-- [x] Day 1–2: ingest, ACL retrieval, MCP, LangGraph, API, Docker, security tests
-- [x] Day 3: eval set, [`eval/report.md`](eval/report.md), chunking experiment, architecture docs, CI
-- [x] Day 4: smoke scripts, recording guide, submission checklist _(you: record video, public push, submit form)_
+src/
+  api/          Fastify app (routes, auth, 503 handling) and server
+  mcp/          MCP server: per-request auth and transport, three tools
+  agent/        LangGraph.js graph, prompts, LLM clients (OpenRouter, Anthropic)
+  retrieval/    access rule, BM25, embeddings, reranker, hybrid search
+  ingest/       front matter, chunking, index build
+  service.ts    the three operations shared by API, MCP and agent
+  auth.ts audit.ts settings.ts
+tests/          Vitest suites (see above)
+eval/           questions.yaml (official answer key), runEval.ts, report.md
+sample-docs/    the 12 documents · config/ API keys · frontend/ web UI · docs/ diagrams
+```
 
 ## Limitations
 
-- API keys are a stand-in for SSO; no per-document ACLs beyond team labels.
-- Index rebuild is full-batch (no incremental updates).
-- `/ask` latency depends on local reranker + LLM calls (free OpenRouter models can be slow or rate-limited).
+- API keys stand in for SSO: they identify a team, not a person. Production would map signed-in users to teams.
+- Visibility is per team label; there are no per-document permissions.
+- The index is rebuilt in full when documents change (fine for tens of documents).
+- Free OpenRouter models can be slow or rate-limited, and their answers vary between runs; a paid model is more consistent.
+
+The assistant was first built in Python and then ported to TypeScript; the port reproduces the original's chunks, embeddings, keyword scores and retrieval results exactly (see `tests/parity.test.ts`).

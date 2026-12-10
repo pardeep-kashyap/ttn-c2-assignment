@@ -2,24 +2,29 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
 
 jobs:
   test:
+    name: Typecheck, build, test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Build index
-        env:
-          PYTHONPATH: src
-        run: python -m ska.ingest.build_index
-      - name: Pytest
-        env:
-          PYTHONPATH: src
-        run: pytest tests -q
+          node-version: "22"
+          cache: npm
+      - name: Cache ONNX models
+        uses: actions/cache@v4
+        with:
+          path: .cache/transformers
+          key: onnx-models-${{ hashFiles('src/settings.ts') }}
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Tests (builds the search index first; no LLM key needed)
+        run: npm test

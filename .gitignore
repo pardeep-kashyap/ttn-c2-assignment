@@ -1,31 +1,37 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Generated at runtime: search index, downloaded models, audit log
+data/
+.cache/
+logs/
+
+# Secrets and local env files (only .env.example is committed)
 .env
+.env.*
+!.env.example
+
+# Local leftovers from the retired Python implementation
 .venv/
 venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.mypy_cache/
-.ruff_cache/
-dist/
-build/
-*.egg-info/
+data-python/
 
-data/
-logs/
+# OS / editor / AI tool settings
 .DS_Store
 Thumbs.db
-# Local editor / AI tool settings
 .claude/
 .cursor/
 .vscode/
 .idea/
 
-# Secrets and local env files (only .env.example is committed)
-.env.*
-!.env.example
-
 # Personal working notes (kept locally, not published)
 PLAN.md
+PLAN-js-port.md
 docs/SUBMISSION.md
 docs/RECORDING.md
 scripts/demo_recording.ps1

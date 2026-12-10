@@ -1,48 +1,48 @@
+# docker compose up --build
+# API and web UI: http://localhost:8000   MCP: http://localhost:8001/mcp
 services:
   api:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: secure-knowledge-assistant:latest
-    command: ["api"]
+    command: ["node", "dist/api/server.js"]
     ports:
       - "8000:8000"
-    # .env is optional so `docker compose up` works on a fresh clone; without
-    # ANTHROPIC_API_KEY the agent runs in its offline (retrieval-only) mode.
+    # .env is optional: without an LLM key the agent runs offline (retrieval-only answers).
     env_file:
       - path: .env
         required: false
-    environment:
-      - SKA_DATA_DIR=/app/data
-      - SKA_LOG_DIR=/app/logs
-      - SKA_DOCS_DIR=/app/sample-docs
     volumes:
-      - ska-data:/app/data
       - ska-logs:/app/logs
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 6
-      start_period: 300s   # first start embeds the documents before the server comes up
+      start_period: 30s
 
   mcp:
     image: secure-knowledge-assistant:latest
-    command: ["mcp"]
+    command: ["node", "dist/mcp/server.js"]
     depends_on:
       api:
-        condition: service_healthy   # api builds the shared index; mcp only reads it
+        condition: service_started  # same image; the index is already built into it
     ports:
       - "8001:8001"
     env_file:
       - path: .env
         required: false
     environment:
-      - SKA_DATA_DIR=/app/data
-      - SKA_LOG_DIR=/app/logs
-      - SKA_DOCS_DIR=/app/sample-docs
+      MCP_PORT: "8001"
     volumes:
-      - ska-data:/app/data
       - ska-logs:/app/logs
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
 
 volumes:
-  ska-data:
   ska-logs:

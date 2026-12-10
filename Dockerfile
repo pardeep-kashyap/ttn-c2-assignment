@@ -1,32 +1,28 @@
-FROM python:3.11-slim
+# Secure Knowledge Assistant. Build and run: docker compose up --build
 
+# ---- build: compile TypeScript ----
+FROM node:22-slim AS build
 WORKDIR /app
-
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Pre-download embedding + reranker models at build time
-ENV HF_HUB_DISABLE_SYMLINKS_WARNING=1
-RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-small-en-v1.5'); CrossEncoder('cross-encoder/ms-marco-MiniLM-L6-v2')"
-
-COPY pyproject.toml README.md ./
-COPY config ./config
-COPY sample-docs ./sample-docs
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
-COPY frontend ./frontend
-COPY scripts/entrypoint.sh ./scripts/entrypoint.sh
-# Strip Windows line endings in case the repo was cloned with core.autocrlf=true.
-RUN sed -i 's/\r$//' ./scripts/entrypoint.sh && chmod +x ./scripts/entrypoint.sh
+RUN npm run build && npm prune --omit=dev
 
-ENV PYTHONPATH=/app/src
-ENV SKA_DATA_DIR=/app/data
-ENV SKA_LOG_DIR=/app/logs
-ENV SKA_DOCS_DIR=/app/sample-docs
+# ---- runtime ----
+FROM node:22-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /app/package.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY sample-docs ./sample-docs
+COPY config ./config
+COPY frontend ./frontend
+
+# Download the ONNX models and build the search index into the image. The documents are
+# baked in too, so the api and mcp containers share one read-only index and can never race.
+RUN node dist/ingest/buildIndex.js
 
 EXPOSE 8000 8001
-
-ENTRYPOINT ["./scripts/entrypoint.sh"]
-CMD ["api"]
+CMD ["node", "dist/api/server.js"]

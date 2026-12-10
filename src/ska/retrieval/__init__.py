@@ -1,1 +1,0 @@
-"""Hybrid retrieval with team-scoped access control."""
